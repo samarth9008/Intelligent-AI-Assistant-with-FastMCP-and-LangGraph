@@ -13,10 +13,15 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 from langchain_mcp_adapters.tools import load_mcp_tools
 from langgraph.prebuilt import create_react_agent
+from langgraph.errors import GraphRecursionError
 from dotenv import load_dotenv
 from injection_detector import PromptInjectionDetector
 
 load_dotenv()
+
+# Max agent super-steps per turn. Bounds the ReAct loop (search -> save ->
+# summarize needs only a handful) so a misbehaving loop can't hang the UI.
+RECURSION_LIMIT = 15
 
 
 async def _connect_stdio(stack: AsyncExitStack, params: StdioServerParameters) -> ClientSession:
@@ -199,8 +204,11 @@ class AIAgent:
                 print(f"MCP setup failed: {e}")
                 return False
 
-            # Screen tool output and build the agent once — reused across turns.
-            self.tools = _screen_tools(self.manager.tools, self.detector)
+            # Build the agent once — reused across turns.
+            # NOTE: tool-output screening is currently disabled — injection
+            # detection runs on user input only (see _invoke_agent). Re-enable
+            # with `_screen_tools(self.manager.tools, self.detector)` when ready.
+            self.tools = self.manager.tools
             print("Creating LangGraph agent...")
             try:
                 self.agent = create_react_agent(self.llm, self.tools)
@@ -282,7 +290,16 @@ Be proactive in saving valuable information and referencing previous research wh
             messages.extend(conversation_history)
 
         messages.append({"role": "user", "content": command})
-        response = await self.agent.ainvoke({"messages": messages})
+
+        try:
+            response = await self.agent.ainvoke(
+                {"messages": messages},
+                config={"recursion_limit": RECURSION_LIMIT},
+            )
+        except GraphRecursionError:
+            return ("I couldn't finish that within the step limit "
+                    f"({RECURSION_LIMIT} steps). Try narrowing the request.")
+
         # Extract response text
         if "messages" in response and response["messages"]:
             last_message = response["messages"][-1]

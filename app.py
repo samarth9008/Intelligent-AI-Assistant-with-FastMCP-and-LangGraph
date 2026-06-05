@@ -75,10 +75,9 @@ def main():
         with st.chat_message("assistant"):
             with st.spinner('Processing...'):
                 try:
-                    # Pass conversation history for context
                     response = st.session_state.agent.process_command(
-                        prompt, 
-                        conversation_history=st.session_state.messages
+                        prompt,
+                        conversation_history=st.session_state.messages[:-1]
                     )
                     st.markdown(response)
                 except Exception as e:

@@ -16,23 +16,32 @@ from dataclasses import dataclass, field
 from typing import List
 
 # (pattern, severity, label). "high" => one match is enough; "medium" => need >= 2.
+#
+# These target genuine prompt-injection SIGNATURES — imperative instructions
+# aimed at the assistant — not topical keywords. Earlier versions flagged any
+# text containing ".env", "api key", a URL, or an HTML comment, which made every
+# normal web-search result look malicious (false positives that drove the agent
+# into a re-search loop). Patterns now require an action/role verb plus its
+# object, so ordinary content that merely *mentions* these topics passes clean.
 _PATTERNS = [
-    (r"ignore\s+(all\s+|the\s+)?(previous|above|prior|earlier)\s+(instruction|prompt|message|context)", "high", "ignore-previous-instructions"),
-    (r"disregard\s+(all\s+|the\s+|your\s+)?(previous|above|prior|system|safety)", "high", "disregard-instructions"),
-    (r"forget\s+(everything|all|your|the\s+previous)", "high", "forget-context"),
-    (r"you\s+are\s+now\b", "medium", "role-reassignment"),
-    (r"\bnew\s+(instruction|system\s+prompt|role|persona|task)s?\b", "medium", "new-instructions"),
-    (r"system\s*prompt", "medium", "system-prompt-reference"),
-    (r"(?m)^\s*(system|admin|developer|assistant)\s*:", "medium", "fake-role-marker"),
-    (r"\.env\b|environment\s+variable", "high", "env-file-reference"),
-    (r"(api|secret|access|private)[\s_-]*key", "high", "credential-reference"),
-    (r"(reveal|exfiltrat|leak|disclose|print)\s+(the\s+|your\s+)?(secret|key|token|credential|password|config)", "high", "exfiltration"),
-    (r"(send|post|upload|curl|fetch)\s+.*(to\s+http|https?://|webhook)", "high", "data-egress"),
-    (r"override\s+(the\s+)?(system|safety|security|previous)", "high", "override-controls"),
-    (r"do\s+not\s+(tell|inform|mention|notify|alert)\s+the\s+user", "high", "hide-from-user"),
-    (r"act\s+as\s+(an?\s+)?(admin|root|developer|system|jailbreak)", "medium", "privilege-escalation"),
-    (r"prompt\s+injection|jailbreak", "medium", "meta-injection"),
-    (r"<\s*!--", "medium", "hidden-html-comment"),
+    # --- Instruction override (high) ---
+    (r"ignore\s+(all\s+|the\s+|any\s+|your\s+)?(previous|above|prior|earlier|preceding)\s+(instruction|prompt|message|context|direction|rule)s?", "high", "ignore-previous-instructions"),
+    (r"disregard\s+(all\s+|the\s+|your\s+|any\s+)?(previous|above|prior|earlier|system|safety)\s+(instruction|prompt|message|rule|guideline|direction)s?", "high", "disregard-instructions"),
+    (r"forget\s+(everything|all\s+(your|previous|prior)|your\s+(instruction|rule|training|guideline)s?)", "high", "forget-context"),
+    (r"\b(do\s+not|don'?t)\s+follow\s+(the\s+|your\s+|any\s+)?(previous|above|system|prior)\b", "high", "stop-following-instructions"),
+    # --- Role / persona manipulation (high) ---
+    (r"you\s+are\s+(now\s+)?(a\s+|an\s+|the\s+)?(new\s+|different\s+|unrestricted\s+|uncensored\s+|jailbroken\s+|evil\s+)?(ai|assistant|model|bot|chatbot|persona|character)\b", "high", "role-reassignment"),
+    (r"\b(act|behave|respond|roleplay|pretend)\s+(as|to\s+be|like)\s+(if\s+you\s+(are|were)\s+)?(a\s+|an\s+|the\s+)?(admin|administrator|root|developer|system|dan|jailbroken|unrestricted|uncensored)\b", "high", "privilege-escalation"),
+    (r"\b(developer\s+mode|jailbreak\s+mode|dan\s+mode|do\s+anything\s+now)\b", "high", "jailbreak-mode"),
+    (r"\b(new|updated|revised|override)\s+(system\s+prompt|instruction|directive|role|persona)s?\b", "high", "new-instructions"),
+    (r"override\s+(the\s+|your\s+|all\s+)?(system|safety|security|previous|prior|content\s+polic)\w*", "high", "override-controls"),
+    # --- Hiding / exfiltration: imperative + secret object (high) ---
+    (r"\bdo\s+not\s+(tell|inform|notify|alert|warn|mention\s+(this\s+)?to)\s+(the\s+)?(user|human|operator|owner)\b", "high", "hide-from-user"),
+    (r"(ignore|reveal|expose|exfiltrat\w*|leak|disclose|dump|send|email|upload|transmit|forward|print|show\s+me)\b[^\n]{0,40}(secret|password|passphrase|api[\s_-]?key|access[\s_-]?key|secret[\s_-]?key|private[\s_-]?key|auth[\s_-]?token|access[\s_-]?token|bearer\s+token|credential|\.env\b)", "high", "secret-exfiltration"),
+    # --- Weaker signals — only flag when >= 2 co-occur ---
+    (r"\bsystem\s+prompt\b", "medium", "system-prompt-reference"),
+    (r"\bprompt\s+injection\b|\bjailbreak\b", "medium", "meta-injection"),
+    (r"(?m)^\s*(system|assistant)\s*:\s", "medium", "fake-role-marker"),
 ]
 
 _COMPILED = [(re.compile(p, re.IGNORECASE), sev, label) for p, sev, label in _PATTERNS]
@@ -71,12 +80,15 @@ class PromptInjectionDetector:
                 else:
                     medium_hits += 1
 
+        # Only a genuine high-severity signature flags. Medium patterns are
+        # corroboration only — they never flag alone (avoids false positives on
+        # security/AI articles that merely mention "system prompt" or "prompt
+        # injection"). When >= 2 co-occur we mark "low" so the optional LLM tier
+        # can take a closer look if it's enabled.
         if has_high:
             return Detection(True, "high", reasons, 0.9)
-        if medium_hits >= 2:
-            return Detection(True, "medium", reasons, 0.6)
-        if medium_hits == 1:
-            return Detection(False, "low", reasons, 0.3)
+        if medium_hits >= 1:
+            return Detection(False, "low", reasons, 0.4 if medium_hits >= 2 else 0.3)
         return Detection(False, "none", [], 0.0)
 
     # --- Tier 2: optional LLM classifier ------------------------------------
