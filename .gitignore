@@ -1,0 +1,38 @@
+# Secrets / environment
+.env
+*.env
+src/.env
+
+# Virtual environments
+mcp_env/
+venv/
+.venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Caches / tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Streamlit
+.streamlit/secrets.toml
+
+# Agent-generated research output / sandbox workspace
+research_*.txt
+research/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
